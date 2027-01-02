@@ -21,7 +21,7 @@
     assetBase: 'assets/',
     assetMap: null,
     warnings: [],
-    ui: { subject: '全部', query: '', kps: [], masteries: [], starOnly: false, filterOpen: false },
+    ui: { subject: '全部', query: '', kps: [], masteries: [], starOnly: false, filterOpen: false, kpExpanded: false },
     detailFold: false,
     detailId: null,
     route: { name: 'list', id: '', kt: '', from: '' },
@@ -169,9 +169,12 @@
   function onRouteChange() {
     var r = parseHash();
     S.route = r;
-    if (r.name === 'list' && r.kt) {
-      // P1：知识树节筛选只重置内存里的学科 tab，不写 localStorage['ktqb.lastSubject']，抗污染
-      S.ui.subject = '全部';
+    if (r.name === 'list') {
+      S.ui.kpExpanded = false;   // 阶段四 U1：重新进入列表回到「仅前 12 + 已选」
+      if (r.kt) {
+        // P1：知识树节筛选只重置内存里的学科 tab，不写 localStorage['ktqb.lastSubject']，抗污染
+        S.ui.subject = '全部';
+      }
     }
     if (r.name === 'detail') { S.detailId = r.id; S.detailFold = false; }
     else { S.detailId = null; }
@@ -234,13 +237,25 @@
   }
   function kpPool() {
     var cnt = Object.create(null);
+    var subj = S.ui.subject;
     S.questions.forEach(function (q) {
+      if (subj !== '全部' && q.subject !== subj) return;
       (q.kp || []).forEach(function (k) { cnt[k] = (cnt[k] || 0) + 1; });
     });
     return Object.keys(cnt).sort(function (a, b) {
       if (cnt[b] !== cnt[a]) return cnt[b] - cnt[a];
       return a < b ? -1 : (a > b ? 1 : 0);
     });
+  }
+  function kpQuickSet(pool) {
+    var out = pool.slice(0, 12);
+    S.ui.kps.forEach(function (k) { if (out.indexOf(k) < 0) out.push(k); });
+    return out;
+  }
+  function kpCompleteSet(pool) {
+    var out = pool.slice();
+    S.ui.kps.forEach(function (k) { if (out.indexOf(k) < 0) out.push(k); });
+    return out;
   }
   function activeFilterCount() {
     return (S.ui.subject !== '全部' ? 1 : 0) + (S.route.kt ? 1 : 0) +
@@ -267,12 +282,11 @@
     var hay = [c.id, c.question, c.answer, c.analysis, (c.kp || []).join(' '), searchBlob(c.id)].join('\n').toLowerCase();
     return String(q).toLowerCase().split(/\s+/).filter(Boolean).every(function (w) { return hay.indexOf(w) >= 0; });
   }
-  function visibleCards() {
+  function filterCards(list, ktF) {
     var q = String(S.ui.query || '').trim();
     var subj = S.ui.subject;
     var kps = S.ui.kps, ms = S.ui.masteries, starOnly = S.ui.starOnly;
-    var ktF = (S.route.name === 'list' && S.route.kt) ? S.route.kt : '';
-    return S.questions.filter(function (c) {
+    return list.filter(function (c) {
       if (subj !== '全部' && c.subject !== subj) return false;
       if (ktF && (c.kt || []).indexOf(ktF) < 0) return false;
       if (kps.length && !(c.kp || []).some(function (k) { return kps.indexOf(k) >= 0; })) return false;
@@ -284,6 +298,24 @@
       if (q && !matchesQuery(c, q)) return false;
       return true;
     });
+  }
+  function visibleCards() {
+    var ktF = (S.route.name === 'list' && S.route.kt) ? S.route.kt : '';
+    return filterCards(S.questions, ktF);
+  }
+  function navContextCards() {
+    var cur = S.detailId;
+    var useFrom = (S.route.from && S.ktSections[S.route.from]) ? S.route.from : '';
+    if (useFrom) {
+      var base = S.questions.filter(function (c) { return (c.kt || []).indexOf(useFrom) >= 0; });
+      var f1 = filterCards(base, '');
+      if (f1.some(function (c) { return c.id === cur; })) return f1;
+      if (base.some(function (c) { return c.id === cur; })) return base;
+      return S.questions.slice();
+    }
+    var f2 = filterCards(S.questions, '');
+    if (f2.some(function (c) { return c.id === cur; })) return f2;
+    return S.questions.slice();
   }
   function cardHtml(c) {
     var a = annOf(c.id);
@@ -343,10 +375,19 @@
       return '<button type="button" class="qb-tab' + (on ? ' is-active' : '') + '" id="tab-' + s + '" data-subject="' + s + '" role="tab" aria-selected="' + (on ? 'true' : 'false') + '">' +
         s + ' <span class="qb-tab-n" data-count="' + s + '">' + counts[s] + '</span></button>';
     }).join('');
-    var kpChips = kpPool().map(function (k) {
+    var kpAll = kpPool();
+    var kpQuick = kpQuickSet(kpAll);
+    var kpComplete = kpCompleteSet(kpAll);
+    var kpShown = S.ui.kpExpanded ? kpComplete : kpQuick;
+    var kpHidden = kpComplete.length - kpQuick.length;
+    var kpChips = kpShown.map(function (k) {
       var on = S.ui.kps.indexOf(k) >= 0;
       return '<button type="button" class="qb-chip-btn qb-kp-chip' + (on ? ' is-on' : '') + '" data-kp="' + E(k) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + E(k) + '</button>';
     }).join('');
+    var kpToggle = kpHidden > 0
+      ? '<button type="button" id="kp-toggle" class="qb-kp-toggle" aria-expanded="' + (S.ui.kpExpanded ? 'true' : 'false') + '" aria-controls="kp-chips">' +
+        (S.ui.kpExpanded ? '收起' : '展开全部（余 ' + kpHidden + '）') + '</button>'
+      : '';
     var mChips = QB.stats.MASTERY_LABELS.map(function (lb, i) {
       var v = String(i);
       var on = S.ui.masteries.indexOf(v) >= 0;
@@ -371,7 +412,7 @@
         '</div>' +
         '<div id="filter-panel" class="qb-filter-panel"' + (S.ui.filterOpen ? '' : ' hidden') + '>' +
           '<div class="qb-fgroup"><span class="qb-flabel">知识点（可多选，任一命中）</span><div class="qb-fchips" id="kp-chips">' +
-            (kpChips || '<span class="qb-flabel">暂无知识点标签</span>') + '</div></div>' +
+            (kpChips || '<span class="qb-flabel">暂无知识点标签</span>') + '</div>' + kpToggle + '</div>' +
           '<div class="qb-fgroup"><span class="qb-flabel">掌握度（可多选，任一命中）</span><div class="qb-fchips" id="m-chips">' + mChips + '</div></div>' +
           '<div class="qb-fgroup"><span class="qb-flabel">其他</span><div class="qb-fchips">' + starBtn + '</div></div>' +
           '<div class="qb-fpanel-foot"><button type="button" id="clear-all" class="qb-btn qb-btn-sm">清空条件</button></div>' +
@@ -409,11 +450,56 @@
     S.detailFold = !S.detailFold;
     var box = doc.getElementById('sec-answer-analysis');
     var btn = doc.getElementById('fold-btn');
+    var layout = doc.getElementById('detail-layout');
     if (box) box.hidden = !S.detailFold;
+    if (layout) layout.classList.toggle('is-open', S.detailFold);
     if (btn) {
       btn.setAttribute('aria-expanded', S.detailFold ? 'true' : 'false');
       btn.textContent = S.detailFold ? '收起解析 ▴' : '查看解析 ▾';
     }
+    // 阶段四 U3：手机展开分屏后把双栏容器带回视口，避免解析被挤到整页底部、题目丢失；不做左右滚动联动
+    if (S.detailFold && layout) {
+      var mq = false;
+      try { mq = global.matchMedia ? global.matchMedia('(max-width: 759px)').matches : (global.innerWidth < 760); } catch (e) { mq = false; }
+      if (mq) {
+        try {
+          var pq = doc.getElementById('pane-question');
+          var pa = doc.getElementById('pane-analysis');
+          if (pq) pq.scrollTop = 0;
+          if (pa) pa.scrollTop = 0;
+          var lr = layout.getBoundingClientRect();
+          var topMarker = 60;
+          if (lr.top < topMarker || lr.bottom > global.innerHeight) {
+            var y = (global.pageYOffset || 0) + lr.top - topMarker;
+            global.scrollTo(0, Math.max(0, y));
+          }
+        } catch (e2) {}
+      }
+    }
+  }
+  function detailTargetHref(dir) {
+    var ctx = navContextCards();
+    var idx = -1;
+    for (var i = 0; i < ctx.length; i++) { if (ctx[i].id === S.detailId) { idx = i; break; } }
+    var ni = idx + dir;
+    if (idx < 0 || ni < 0 || ni >= ctx.length) return '';
+    var suffix = S.route.from ? ('?from=' + encodeURIComponent(S.route.from)) : '';
+    return '#/q/' + encodeURIComponent(ctx[ni].id) + suffix;
+  }
+  function detailNavHtml() {
+    var ctx = navContextCards();
+    var idx = -1;
+    for (var i = 0; i < ctx.length; i++) { if (ctx[i].id === S.detailId) { idx = i; break; } }
+    if (idx < 0) return '';
+    var prevId = idx > 0 ? ctx[idx - 1].id : '';
+    var nextId = idx < ctx.length - 1 ? ctx[idx + 1].id : '';
+    var suffix = S.route.from ? ('?from=' + encodeURIComponent(S.route.from)) : '';
+    function hrefFor(id) { return '#/q/' + encodeURIComponent(id) + suffix; }
+    return '<div class="qb-detail-nav" id="detail-nav" aria-label="题目导航">' +
+      '<button type="button" id="prev-btn" class="qb-btn qb-btn-sm qb-nav-btn" data-href="' + (prevId ? E(hrefFor(prevId)) : '') + '"' + (prevId ? '' : ' disabled') + '>← 上一题</button>' +
+      '<span class="qb-detail-pos" id="detail-pos">第 ' + (idx + 1) + ' / ' + ctx.length + ' 题</span>' +
+      '<button type="button" id="next-btn" class="qb-btn qb-btn-sm qb-nav-btn" data-href="' + (nextId ? E(hrefFor(nextId)) : '') + '"' + (nextId ? '' : ' disabled') + '>下一题 →</button>' +
+      '</div>';
   }
   function ktLinkHref(k) {
     var enc = encodeURIComponent(k);
@@ -460,6 +546,7 @@
       '<main id="view" class="qb-main qb-detail">' +
         recordErrorHtml() +
         '<a class="qb-back" id="detail-back" href="' + E(backHref) + '">' + backText + '</a>' +
+        detailNavHtml() +
         '<article class="qb-detail-card" data-id="' + E(c.id) + '">' +
           '<div class="qb-meta">' +
             '<span class="qb-id qb-id-lg">' + E(c.id) + '</span>' +
@@ -468,11 +555,17 @@
             '<span class="qb-src" id="detail-src">' + E(srcParts.join(' · ')) + '</span>' +
           '</div>' +
           ktHtml +
-          '<section class="qb-sec" id="sec-question"><h2 class="qb-sec-h">题目</h2><div class="qb-md" id="md-question">' + qHtml + '</div></section>' +
-          '<div class="qb-fold-row"><button type="button" id="fold-btn" class="qb-fold-btn" aria-expanded="false" aria-controls="sec-answer-analysis">查看解析 ▾</button></div>' +
-          '<div id="sec-answer-analysis" class="qb-aa" hidden>' +
-            '<section class="qb-sec" id="sec-answer"><h2 class="qb-sec-h">答案</h2><div class="qb-md" id="md-answer">' + aHtml + '</div></section>' +
-            '<section class="qb-sec" id="sec-analysis"><h2 class="qb-sec-h">解析</h2><div class="qb-md" id="md-analysis">' + xHtml + '</div></section>' +
+          '<div class="qb-detail-layout' + (S.detailFold ? ' is-open' : '') + '" id="detail-layout">' +
+            '<div class="qb-pane qb-pane-question" id="pane-question">' +
+              '<section class="qb-sec" id="sec-question"><h2 class="qb-sec-h">题目</h2><div class="qb-md" id="md-question">' + qHtml + '</div></section>' +
+            '</div>' +
+            '<div class="qb-pane qb-pane-analysis" id="pane-analysis">' +
+              '<div class="qb-fold-row"><button type="button" id="fold-btn" class="qb-fold-btn" aria-expanded="' + (S.detailFold ? 'true' : 'false') + '" aria-controls="sec-answer-analysis">' + (S.detailFold ? '收起解析 ▴' : '查看解析 ▾') + '</button></div>' +
+              '<div id="sec-answer-analysis" class="qb-aa"' + (S.detailFold ? '' : ' hidden') + '>' +
+                '<section class="qb-sec" id="sec-answer"><h2 class="qb-sec-h">答案</h2><div class="qb-md" id="md-answer">' + aHtml + '</div></section>' +
+                '<section class="qb-sec" id="sec-analysis"><h2 class="qb-sec-h">解析</h2><div class="qb-md" id="md-analysis">' + xHtml + '</div></section>' +
+              '</div>' +
+            '</div>' +
           '</div>' +
           (writable ? '<section class="qb-sec qb-anno" id="anno-area" aria-label="我的批注"></section>' : '') +
         '</article>' +
@@ -538,6 +631,7 @@
   function setSubject(s) {
     if (TABS.indexOf(s) < 0) return;
     S.ui.subject = s;
+    S.ui.kpExpanded = false;   // 阶段四 U1：切换学科 tab 重置展开态（已选 kps 保留）
     try { global.localStorage.setItem('ktqb.lastSubject', s); } catch (e) {}
     if (S.route.name !== 'list') { global.location.hash = '#/list'; return; }
     renderList();
@@ -558,6 +652,7 @@
     S.ui.masteries = [];
     S.ui.starOnly = false;
     S.ui.query = '';
+    S.ui.kpExpanded = false;
     if (S.route.kt) {
       S.route.kt = '';
       S.route.from = '';
@@ -591,6 +686,15 @@
     switch (id) {
       case 'filter-btn': S.ui.filterOpen = !S.ui.filterOpen; renderList(); break;
       case 'filter-star': S.ui.starOnly = !S.ui.starOnly; renderList(); break;
+      case 'kp-toggle': S.ui.kpExpanded = !S.ui.kpExpanded; renderList(); break;
+      case 'prev-btn':
+      case 'next-btn': {
+        if (withId && !withId.disabled) {
+          var nh = detailTargetHref(id === 'prev-btn' ? -1 : 1);
+          if (nh) global.location.hash = nh;
+        }
+        break;
+      }
       case 'filter-clear':
       case 'clear-all': clearFilters(); break;
       case 'kt-banner-clear': clearKtOnly(); break;
@@ -628,6 +732,15 @@
     try { ls = (L && L.getState) ? L.getState() : null; } catch (e) { ls = null; }
     var vis = [];
     try { if (S.ready && S.route.name === 'list') vis = visibleCards().map(function (c) { return c.id; }); } catch (e) {}
+    var nav = null;
+    try {
+      if (S.ready && S.route.name === 'detail' && S.qById[S.detailId]) {
+        var ctx = navContextCards();
+        var ni = -1;
+        for (var k = 0; k < ctx.length; k++) { if (ctx[k].id === S.detailId) { ni = k; break; } }
+        if (ni >= 0) nav = { index: ni + 1, total: ctx.length, prevId: ni > 0 ? ctx[ni - 1].id : null, nextId: ni < ctx.length - 1 ? ctx[ni + 1].id : null };
+      }
+    } catch (e) {}
     var st = null;
     try { st = S.ready ? QB.stats.compute(S.questions, annOf, hasNote) : null; } catch (e) {}
     return {
@@ -645,8 +758,9 @@
       assetBase: S.assetBase,
       warnings: S.warnings.slice(),
       route: { name: S.route.name, id: S.route.id || '', kt: S.route.kt || '', from: S.route.from || '', hash: global.location.hash },
-      ui: { subject: S.ui.subject, query: S.ui.query, kps: S.ui.kps.slice(), masteries: S.ui.masteries.slice(), starOnly: S.ui.starOnly, filterOpen: S.ui.filterOpen },
+      ui: { subject: S.ui.subject, query: S.ui.query, kps: S.ui.kps.slice(), masteries: S.ui.masteries.slice(), starOnly: S.ui.starOnly, filterOpen: S.ui.filterOpen, kpExpanded: S.ui.kpExpanded },
       visibleIds: vis,
+      detailNav: nav,
       foldOpen: S.detailFold,
       detailId: S.detailId || null,
       guideVisible: !!S.guideVisible,
